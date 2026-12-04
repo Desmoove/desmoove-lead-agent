@@ -1,0 +1,61 @@
+name: Daily lead agent
+
+on:
+  schedule:
+    - cron: "13 11 * * *"      # every day around 6:13 AM Eastern (GitHub runs on UTC time)
+  workflow_dispatch:            # lets you press "Run workflow" by hand
+    inputs:
+      daily_target:
+        description: "How many new leads to add this run"
+        default: "1000"
+      only_state:
+        description: "Optional: force one state (e.g. MI). Leave blank for the normal order."
+        default: ""
+      dry_run:
+        description: "Test only - don't save to Supabase (1 = yes)"
+        default: "0"
+
+concurrency:
+  group: daily-leads
+  cancel-in-progress: false
+
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # Overture state file + SBA PPP file, kept between runs so they aren't downloaded every day
+      - name: Restore saved data files
+        uses: actions/cache/restore@v4
+        with:
+          path: cache
+          key: leads-cache-${{ github.run_id }}
+          restore-keys: leads-cache-
+
+      - name: Find and save new leads
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://iavfgjoosstqpuppwlrc.supabase.co' }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          DAILY_TARGET: ${{ github.event.inputs.daily_target || vars.DAILY_TARGET || '1000' }}
+          ROUND_SIZE: ${{ vars.ROUND_SIZE || '5000' }}
+          ONLY_STATE: ${{ github.event.inputs.only_state || '' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || '0' }}
+          CACHE_DIR: cache
+          TIME_BUDGET_MIN: "150"
+        run: python agent/daily_leads.py
+
+      - name: Save data files for tomorrow
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: cache
+          key: leads-cache-${{ github.run_id }}
