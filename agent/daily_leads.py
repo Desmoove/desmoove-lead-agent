@@ -325,7 +325,7 @@ def scrape_all(rows, deadline):
                 break
     return [r for r in rows if r.get("site_status")]
 
-COLS = ["overture_id", "state", "name", "category", "category_path", "industry", "street", "city", "city_key", "zip",
+COLS = ["overture_id", "state", "name", "category", "category_path", "industry", "street", "city", "zip",
         "phone", "website", "email", "email_type", "lat", "lon", "contact_name", "contact_title",
         "contact_phone", "contact_phone_type", "contact_email", "contact_found_on", "other_contacts",
         "site_status", "site_note", "ppp_jobs", "ppp_naics", "size_threshold", "meets_size", "tier",
