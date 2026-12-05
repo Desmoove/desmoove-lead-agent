@@ -2,7 +2,9 @@ name: Daily lead agent
 
 on:
   schedule:
-    - cron: "13 11 * * *"      # every day around 6:13 AM Eastern (GitHub runs on UTC time)
+    # 4 runs a day, about 1,000 new leads each: around 12:13 AM, 6:13 AM, 12:13 PM and 6:13 PM Eastern
+    # (GitHub runs on UTC time; times shift an hour during daylight saving)
+    - cron: "13 5,11,17,23 * * *"
   workflow_dispatch:            # lets you press "Run workflow" by hand
     inputs:
       daily_target:
