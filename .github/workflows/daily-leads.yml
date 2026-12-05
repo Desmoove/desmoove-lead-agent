@@ -14,6 +14,9 @@ on:
       dry_run:
         description: "Test only - don't save to Supabase (1 = yes)"
         default: "0"
+      files_only:
+        description: "Only rebuild the lead folders, don't look for new leads (1 = yes)"
+        default: "0"
 
 concurrency:
   group: daily-leads
@@ -21,6 +24,7 @@ concurrency:
 
 jobs:
   pull:
+    if: ${{ github.event.inputs.files_only != '1' }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -58,3 +62,26 @@ jobs:
         with:
           path: cache
           key: leads-cache-${{ github.run_id }}
+
+  # After the leads are saved: Master, States/City, GHL Exports, Clients/Flexible Resources and
+  # Needs Phone Number folders in Supabase Storage (bucket "desmoove-leads")
+  files:
+    needs: pull
+    if: ${{ always() && github.event.inputs.dry_run != '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Update the lead folders
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://iavfgjoosstqpuppwlrc.supabase.co' }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: python agent/build_files.py
