@@ -19,7 +19,7 @@ Right after every run, `agent/build_files.py` updates these folders of CSV files
 - **Master/**: every lead ever added, with the date it was added, when it went to GHL and when it was sent to the client.
 - **States/<State>/<City>.csv**: each city's leads, under its state (for example States/Michigan/Detroit.csv).
 - **GHL Exports/GHL Upload <date>.csv**: a new file after every run with only the leads that were never in a GHL file before, ready to import into GHL.
-- **Clients/Flexible Resources/**: every lead sent to Flexible Resources, each lead only once. One file per send date plus one file with all of them. New leads are sent automatically after each run.
+- **Clients/Flexible Resources/**: `Flexible Resources - All Leads Sent.csv` is the client's master sheet (updated every day), and `New Leads/New Leads <date>.csv` has only that day's new leads, so you send the client just the new ones. Only leads with a phone number go to the client, and no lead or phone number is ever sent twice. New leads are sent automatically after each run.
 - **Needs Phone Number/**: leads with no phone number, to look up by hand.
 
 To rebuild only the folders: **Actions → Daily lead agent → Run workflow** and set "Only rebuild the lead folders" to 1.
