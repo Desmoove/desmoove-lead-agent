@@ -33,7 +33,7 @@ jobs:
 
       - run: pip install -r requirements.txt
 
-      # Overture state file + SBA PPP file, kept between runs so they aren't downloaded every day
+      # Overture state file + SBA PPP file + Census city populations, kept between runs so they aren't downloaded every day
       - name: Restore saved data files
         uses: actions/cache/restore@v4
         with:
@@ -46,7 +46,6 @@ jobs:
           SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://iavfgjoosstqpuppwlrc.supabase.co' }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           DAILY_TARGET: ${{ github.event.inputs.daily_target || vars.DAILY_TARGET || '1000' }}
-          ROUND_SIZE: ${{ vars.ROUND_SIZE || '5000' }}
           ONLY_STATE: ${{ github.event.inputs.only_state || '' }}
           DRY_RUN: ${{ github.event.inputs.dry_run || '0' }}
           CACHE_DIR: cache
