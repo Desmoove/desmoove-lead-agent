@@ -14,6 +14,16 @@ Every morning (about 6:13 AM Eastern) GitHub runs `agent/daily_leads.py`, which 
 
 .org/.edu/.gov businesses are kept, because Desmoove sells print to everyone. They are marked in `excluded_reason`, so they never go into client orders.
 
+## Lead folders (Supabase → Storage → desmoove-leads)
+Right after every run, `agent/build_files.py` updates these folders of CSV files:
+- **Master/**: every lead ever added, with the date it was added, when it went to GHL and when it was sent to the client.
+- **States/<State>/<City>.csv**: each city's leads, under its state (for example States/Michigan/Detroit.csv).
+- **GHL Exports/GHL Upload <date>.csv**: a new file after every run with only the leads that were never in a GHL file before, ready to import into GHL.
+- **Clients/Flexible Resources/**: every lead sent to Flexible Resources, each lead only once. One file per send date plus one file with all of them. New leads are sent automatically after each run.
+- **Needs Phone Number/**: leads with no phone number, to look up by hand.
+
+To rebuild only the folders: **Actions → Daily lead agent → Run workflow** and set "Only rebuild the lead folders" to 1.
+
 ## Where to see progress (Supabase)
 - `agent_current_city`: the state and city the agent is on now, and which industries are finished there.
 - `agent_city_progress`: every city in order, with its status, finished industries and leads added.
