@@ -8,8 +8,9 @@ Supabase Storage bucket "desmoove-leads" (Supabase > Storage):
   GHL Exports/GHL Upload <date>.csv
                                 a new file after every run with only the leads that have
                                 not been in a GHL file before (ready to import into GHL)
-  Clients/Flexible Resources/   every lead sent to Flexible Resources (each lead only once),
-                                one file per send date plus one file with all of them
+  Clients/Flexible Resources/   "Flexible Resources - All Leads Sent.csv" (the client's master sheet)
+                                and New Leads/New Leads <date>.csv with only that day's new leads.
+                                Only leads with a phone number; no lead or phone number twice.
   Needs Phone Number/           leads with no phone number, to look up by hand
 
 Only files whose contents changed are uploaded again.
@@ -53,6 +54,15 @@ LEAD_COLS = [
     ("needs_phone", "Needs Phone Number"), ("sent_to_flexible_resources", "Sent to Flexible Resources"),
     ("exported_to_ghl", "Exported to GHL"), ("ghl_file", "GHL File"),
     ("excluded_reason", "Not for Client Orders (reason)"),
+]
+
+# what the client sees: contact details only (no internal columns)
+CLIENT_COLS = [
+    ("id", "Lead ID"), ("sent_to_flexible_resources", "Date Sent"), ("name", "Business Name"),
+    ("contact_name", "Contact Name"), ("contact_title", "Contact Title"), ("phone", "Phone"),
+    ("email", "Email"), ("contact_phone", "Contact Phone"), ("contact_email", "Contact Email"),
+    ("website", "Website"), ("street", "Street"), ("city", "City"), ("state", "State"), ("zip", "Zip"),
+    ("industry", "Industry"), ("category", "Category"), ("ppp_jobs", "Employees (PPP)"),
 ]
 
 def log(*a):
@@ -105,8 +115,8 @@ def to_csv(header, rows):
     w.writerows(rows)
     return ("﻿" + buf.getvalue()).encode("utf-8")       # the BOM makes Excel read it correctly
 
-def lead_rows(leads):
-    return [["" if r.get(c) is None else r.get(c) for c, _ in LEAD_COLS] for r in leads]
+def lead_rows(leads, cols=LEAD_COLS):
+    return [["" if r.get(c) is None else r.get(c) for c, _ in cols] for r in leads]
 
 def add_file(files, path_base, header, rows):
     """Add one file, or numbered parts if the list is very long."""
@@ -152,14 +162,23 @@ def main():
     add_file(files, "Needs Phone Number/Leads Needing a Phone Number", header,
              lead_rows([r for r in leads if r["needs_phone"] == "yes"]))
 
-    sent_rows = sorted((r for r in leads if r.get("sent_to_flexible_resources")),
-                       key=lambda r: (r["sent_to_flexible_resources"], r["id"]))
-    add_file(files, f"Clients/{CLIENT}/All Leads Sent to {CLIENT}", header, lead_rows(sent_rows))
+    # client folder: one master sheet of everything sent, plus a small file per day with only that day's
+    # new leads. Only leads with a phone number, and each phone number only once.
+    sent_rows, seen_phones = [], set()
+    for r in sorted((r for r in leads if r.get("sent_to_flexible_resources") and r["needs_phone"] == "no"),
+                    key=lambda r: (r["sent_to_flexible_resources"], r["id"])):
+        digits = re.sub(r"\D", "", r["phone"])
+        if digits not in seen_phones:
+            seen_phones.add(digits)
+            sent_rows.append(r)
+    client_header = [h for _, h in CLIENT_COLS]
+    add_file(files, f"Clients/{CLIENT}/{CLIENT} - All Leads Sent", client_header,
+             lead_rows(sent_rows, CLIENT_COLS))
     by_day = defaultdict(list)
     for r in sent_rows:
         by_day[r["sent_to_flexible_resources"]].append(r)
     for day, rows in by_day.items():
-        add_file(files, f"Clients/{CLIENT}/Sent {day}", header, lead_rows(rows))
+        add_file(files, f"Clients/{CLIENT}/New Leads/New Leads {day}", client_header, lead_rows(rows, CLIENT_COLS))
 
     ghl = select_all("ghl_export_files")
     by_file = defaultdict(list)
@@ -193,6 +212,15 @@ def main():
     for i in range(0, len(done), 500):
         call("POST", rest("lead_files"), params={"on_conflict": "path"}, json=done[i:i + 500],
              headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+
+    # 4. remove files that no longer belong (e.g. a renamed file), so the folders stay clean
+    stale = sorted(p for p in known if p not in files) if leads else []
+    if stale:
+        log(f"Removing {len(stale)} old files: " + ", ".join(stale[:5]) + (" ..." if len(stale) > 5 else ""))
+        for i in range(0, len(stale), 100):
+            call("DELETE", f"{SUPABASE_URL}/storage/v1/object/{BUCKET}", json={"prefixes": stale[i:i + 100]})
+        for p in stale:
+            call("DELETE", rest("lead_files"), params={"path": f"eq.{p}"}, headers={"Prefer": "return=minimal"})
     log(f"DONE in {(time.time() - started) / 60:.1f} min")
 
 if __name__ == "__main__":
