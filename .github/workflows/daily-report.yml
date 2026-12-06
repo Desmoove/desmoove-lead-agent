@@ -1,0 +1,35 @@
+name: Daily lead report
+
+on:
+  schedule:
+    # Every morning around 8:07 AM Eastern (7:07 AM during daylight saving)
+    - cron: "7 13 * * *"
+  workflow_dispatch:            # lets you press "Run workflow" by hand
+    inputs:
+      test:
+        description: "Mark the report as a TEST (1 = yes)"
+        default: "1"
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install requests
+
+      - name: Send the report
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://iavfgjoosstqpuppwlrc.supabase.co' }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          GHL_TOKEN: ${{ secrets.GHL_TOKEN }}
+          REPORT_CONTACT_ID: ${{ vars.REPORT_CONTACT_ID }}
+          REPORT_EMAIL: ${{ vars.REPORT_EMAIL }}
+          REPORT_SMS: ${{ vars.REPORT_SMS || '0' }}
+          REPORT_TEST: ${{ github.event.inputs.test || '0' }}
+        run: python agent/send_report.py
