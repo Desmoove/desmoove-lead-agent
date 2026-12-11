@@ -1,9 +1,17 @@
-name: PPP loan details (one-off)
+name: PPP loan details
 
-# Run by hand: Actions -> PPP loan details (one-off) -> Run workflow.
-# Adds full SBA PPP loan details to leads that already matched PPP, separate from the daily agent.
+# Al's PPP file (Flexible Resources). Also runs automatically after every daily agent run.
+# Run by hand: Actions -> PPP loan details -> Run workflow. full=1 redoes every lead.
 on:
   workflow_dispatch:
+    inputs:
+      full:
+        description: "Redo every PPP-matched lead, not just new ones (1 = yes)"
+        default: "0"
+
+concurrency:
+  group: daily-leads
+  cancel-in-progress: false
 
 jobs:
   export:
@@ -16,9 +24,23 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Match PPP loan details and save the file
+      # Every PPP loan in the country, downloaded from the SBA once and kept here
+      - name: Restore saved PPP file
+        id: ppp
+        uses: actions/cache/restore@v4
+        with:
+          path: ppp_cache
+          key: ppp-full-v1
+      - name: Add PPP loan details and update Al's file
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://iavfgjoosstqpuppwlrc.supabase.co' }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
-          CACHE_DIR: cache
+          PPP_CACHE_DIR: ppp_cache
+          FULL: ${{ github.event.inputs.full || '0' }}
         run: python agent/ppp_loan_export.py
+      - name: Save PPP file for next time
+        if: ${{ steps.ppp.outputs.cache-hit != 'true' && hashFiles('ppp_cache/ppp_full.parquet') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ppp_cache
+          key: ppp-full-v1
