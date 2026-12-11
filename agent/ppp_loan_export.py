@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """
-ppp_loan_export.py - one-off job, separate from the daily agent.
+ppp_loan_export.py - PPP loan details for Al (Flexible Resources).
 
-For every lead in `businesses` that already matched an SBA PPP record
-(ppp_jobs is filled in), look up the full PPP loan details (loan amounts,
-dates, lender, forgiveness, business type...) and save them to:
-  - Supabase table  ppp_loan_matches   (one row per business)
-  - Supabase Storage desmoove-leads/PPP Loan Details/ppp_loan_details_<date>.csv
+For every lead in `businesses` that matched an SBA PPP record (ppp_jobs is
+filled in) and doesn't have its loan details yet, look up the full PPP loan
+details (loan amounts, dates, lender, forgiveness, business type...) and save
+them to the Supabase table ppp_loan_matches (one row per business).
+Then rebuild Al's file from every matched lead:
+  desmoove-leads/PPP Loan Details/PPP Loan Details - Flexible Resources.csv  (always current)
+  desmoove-leads/PPP Loan Details/ppp_loan_details_<date>.csv                (dated copy)
+
+Runs after every daily agent run, and by hand from "PPP loan details" (FULL=1 redoes every lead).
+The SBA files are downloaded once and kept in PPP_CACHE_DIR (GitHub cache "ppp-full-v1").
 
 Matching uses the same rule as the daily agent: business name + ZIP,
 then business name + city + state. If a business took more than one PPP
@@ -29,7 +34,9 @@ import ppp_match  # noqa: E402
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://iavfgjoosstqpuppwlrc.supabase.co").rstrip("/")
 KEY = os.environ.get("SUPABASE_SECRET_KEY", "").strip()
 BUCKET = os.environ.get("LEADS_BUCKET", "desmoove-leads")
-CACHE = os.environ.get("CACHE_DIR", "cache")
+CACHE = os.environ.get("PPP_CACHE_DIR", "ppp_cache")
+FULL = os.environ.get("FULL", "") == "1"
+PPP_PARQUET = os.path.join(CACHE, "ppp_full.parquet")
 PPP_BASE = "https://data.sba.gov/sites/default/files/distribution/SBA-OCA-2022-07-001/"
 PPP_FILES = ["public_150k_plus_240930.csv"] + [f"public_up_to_150k_{i}_240930.csv" for i in range(1, 13)]
 
@@ -68,25 +75,39 @@ def call(method, url, **kw):
         return r
 
 
-def matched_leads():
+LEAD_COLS = ("id,name,street,state,city,city_key,zip,phone,website,email,contact_name,contact_title,contact_phone,"
+             "contact_email,other_contacts,industry,ppp_jobs")
+
+
+def fetch_all(table, params):
     out, off = [], 0
-    cols = ("id,name,state,city,city_key,zip,phone,website,email,contact_name,contact_title,contact_phone,"
-            "contact_email,other_contacts,industry,ppp_jobs")
     while True:
-        rows = call("GET", f"{SUPABASE_URL}/rest/v1/businesses",
-                    params={"select": cols, "ppp_jobs": "not.is.null", "order": "id",
-                            "limit": 1000, "offset": off}).json()
+        rows = call("GET", f"{SUPABASE_URL}/rest/v1/{table}",
+                    params=dict(params, limit=1000, offset=off)).json()
         out += rows
         if len(rows) < 1000:
-            return pd.DataFrame(out)
+            return out
         off += 1000
 
 
-def load_ppp(states):
+def matched_leads():
+    leads = pd.DataFrame(fetch_all("businesses", {"select": LEAD_COLS, "ppp_jobs": "not.is.null", "order": "id"}))
+    if leads.empty or FULL:
+        return leads
+    done = {r["business_id"] for r in fetch_all("ppp_loan_matches", {"select": "business_id", "order": "business_id"})}
+    return leads[~leads["id"].isin(done)]
+
+
+def build_ppp_parquet():
+    """Every PPP loan in the country (KEEP columns + match keys), downloaded once and cached."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
     os.makedirs(CACHE, exist_ok=True)
-    parts = []
+    cols = KEEP + ["norm", "zip5", "city_l"]
+    schema = pa.schema([(c, pa.string()) for c in cols])
+    writer = pq.ParquetWriter(PPP_PARQUET + ".tmp", schema)
+    tmp = os.path.join(CACHE, "ppp_full_tmp.csv")
     for i, name in enumerate(PPP_FILES, 1):
-        tmp = os.path.join(CACHE, "ppp_full_tmp.csv")
         with requests.get(PPP_BASE + name, stream=True, timeout=900) as r:
             r.raise_for_status()
             with open(tmp, "wb") as f:
@@ -94,16 +115,23 @@ def load_ppp(states):
                     f.write(chunk)
         for ch in pd.read_csv(tmp, dtype=str, usecols=lambda c: c in KEEP, chunksize=500_000,
                               low_memory=False, encoding="latin-1"):
-            ch = ch[ch["BorrowerState"].isin(states)]
-            if len(ch):
-                parts.append(ch.reindex(columns=KEEP))
+            ch = ch.reindex(columns=KEEP)
+            ch["norm"] = ch["BorrowerName"].map(ppp_match.norm_name)
+            ch["zip5"] = ch["BorrowerZip"].fillna("").map(ppp_match.zip5)
+            ch["city_l"] = ch["BorrowerCity"].fillna("").map(lambda s: " ".join(s.split()).lower())
+            ch = ch[ch["norm"] != ""]
+            writer.write_table(pa.Table.from_pandas(ch[cols], schema=schema, preserve_index=False))
         os.remove(tmp)
         log(f"PPP file {i}/{len(PPP_FILES)} done")
-    df = pd.concat(parts, ignore_index=True)
-    df["norm"] = df["BorrowerName"].map(ppp_match.norm_name)
-    df["zip5"] = df["BorrowerZip"].fillna("").map(ppp_match.zip5)
-    df["city_l"] = df["BorrowerCity"].fillna("").map(lambda s: " ".join(s.split()).lower())
-    return df[df["norm"] != ""]
+    writer.close()
+    os.replace(PPP_PARQUET + ".tmp", PPP_PARQUET)
+
+
+def load_ppp(states, names):
+    if not os.path.exists(PPP_PARQUET):
+        build_ppp_parquet()
+    df = pd.read_parquet(PPP_PARQUET, filters=[("BorrowerState", "in", sorted(states))])
+    return df[df["norm"].isin(names)]
 
 
 def num(x):
@@ -124,15 +152,17 @@ def main():
     if not KEY:
         sys.exit("SUPABASE_SECRET_KEY is missing")
     leads = matched_leads()
-    log(f"{len(leads)} leads already matched to PPP")
+    log(f"{len(leads)} PPP-matched leads need loan details" + (" (FULL redo)" if FULL else ""))
     if leads.empty:
+        write_file()
         return
-    ppp = load_ppp(set(leads["state"].dropna()))
+    names = {ppp_match.norm_name(n) for n in leads["name"]} - {""}
+    ppp = load_ppp(set(leads["state"].dropna()), names)
     log(f"{len(ppp)} PPP loans in those states")
     by_zip = {k: g for k, g in ppp[ppp["zip5"] != ""].groupby(["norm", "zip5"])}
     by_city = {k: g for k, g in ppp.groupby(["norm", "city_l", "BorrowerState"])}
 
-    rows, sheet = [], []
+    rows = []
     for r in leads.itertuples():
         nm = ppp_match.norm_name(r.name)
         loans, how = None, ""
@@ -168,34 +198,50 @@ def main():
         }
         rec = {k: (None if isinstance(v, float) and v != v else v) for k, v in rec.items()}
         rows.append(rec)
-        sheet.append({
-            "Business": r.name, "Phone": r.phone, "Website": r.website, "Email": r.email,
-            "Decision Maker": r.contact_name, "Title": r.contact_title, "Decision Maker Phone": r.contact_phone,
-            "Decision Maker Email": r.contact_email, "Other Contacts": r.other_contacts, "Industry": r.industry,
-            "City": r.city, "State": r.state, "ZIP": r.zip,
-            "PPP Name": rec["ppp_borrower_name"], "PPP Address": rec["ppp_address"],
-            "Employees (PPP)": rec["jobs_reported"], "PPP Loans": rec["loan_count"],
-            "Total Loan Amount": rec["total_loan_amount"], "Largest Loan": rec["largest_loan_amount"],
-            "First Loan Date": rec["first_loan_date"], "Last Loan Date": rec["last_loan_date"],
-            "Payroll Amount": rec["payroll_amount"], "Forgiven Amount": rec["forgiven_amount"],
-            "Forgiveness Date": rec["forgiveness_date"], "Loan Status": rec["loan_status"],
-            "Lender": lenders, "Business Type": rec["business_type"], "Business Age": rec["business_age"],
-            "Franchise": rec["franchise_name"], "County": rec["county"], "NAICS": rec["naics"],
-            "Matched On": how,
-        })
 
     log(f"{len(rows)} leads matched to full PPP loan details")
     for i in range(0, len(rows), 500):
         call("POST", f"{SUPABASE_URL}/rest/v1/ppp_loan_matches", params={"on_conflict": "business_id"},
              json=rows[i:i + 500],
              headers={"Prefer": "resolution=merge-duplicates,return=minimal", "Content-Type": "application/json"})
+    write_file()
+
+
+def write_file():
+    """Al's spreadsheet: every lead with PPP loan details, rebuilt from the database."""
+    recs = fetch_all("businesses", {"select": LEAD_COLS + ",ppp_loan_matches!inner(*)", "order": "id"})
+    sent = {r["business_id"] for r in fetch_all("deliveries", {"select": "business_id",
+                                                               "client": "eq.Flexible Resources",
+                                                               "order": "id"})}
+    sheet = []
+    for b in recs:
+        m = b["ppp_loan_matches"]
+        m = m[0] if isinstance(m, list) else m
+        sheet.append({
+            "Business": b["name"], "Total Loan Amount": m["total_loan_amount"], "Phone": b["phone"], "Website": b["website"], "Email": b["email"],
+            "Decision Maker": b["contact_name"], "Title": b["contact_title"],
+            "Decision Maker Phone": b["contact_phone"], "Decision Maker Email": b["contact_email"],
+            "Other Contacts": b["other_contacts"], "Industry": b["industry"],
+            "Address": b["street"], "City": b["city"], "State": b["state"], "ZIP": b["zip"],
+            "PPP Name": m["ppp_borrower_name"], "PPP Address": m["ppp_address"],
+            "Employees (PPP)": m["jobs_reported"], "PPP Loans": m["loan_count"],
+            "Largest Loan": m["largest_loan_amount"],
+            "First Loan Date": m["first_loan_date"], "Last Loan Date": m["last_loan_date"],
+            "Payroll Amount": m["payroll_amount"], "Forgiven Amount": m["forgiven_amount"],
+            "Forgiveness Date": m["forgiveness_date"], "Loan Status": m["loan_status"],
+            "Lender": m["lenders"], "Business Type": m["business_type"], "Business Age": m["business_age"],
+            "Franchise": m["franchise_name"], "County": m["county"], "NAICS": m["naics"],
+            "Already Sent to Flexible Resources": "Yes" if b["id"] in sent else "No",
+            "Matched On": m["matched_on"],
+        })
     buf = io.StringIO()
     pd.DataFrame(sheet).to_csv(buf, index=False)
-    path = f"PPP Loan Details/ppp_loan_details_{datetime.now().date().isoformat()}.csv"
-    call("POST", f"{SUPABASE_URL}/storage/v1/object/{BUCKET}/{quote(path)}", data=buf.getvalue().encode("utf-8"),
-         headers={"Content-Type": "text/csv; charset=utf-8", "x-upsert": "true"})
-    log(f"Saved table ppp_loan_matches and file {BUCKET}/{path}")
-
+    data = buf.getvalue().encode("utf-8")
+    for path in ("PPP Loan Details/PPP Loan Details - Flexible Resources.csv",
+                 f"PPP Loan Details/ppp_loan_details_{datetime.now().date().isoformat()}.csv"):
+        call("POST", f"{SUPABASE_URL}/storage/v1/object/{BUCKET}/{quote(path)}", data=data,
+             headers={"Content-Type": "text/csv; charset=utf-8", "x-upsert": "true", "cache-control": "no-cache"})
+    log(f"Al's file updated: {len(sheet)} businesses with PPP loan details")
 
 if __name__ == "__main__":
     main()
