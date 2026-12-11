@@ -65,6 +65,33 @@ jobs:
           path: cache
           key: leads-cache-${{ github.run_id }}
 
+      # Al's PPP file: add loan details for any new PPP matches (runs after the agent's files are saved,
+      # separate cache, never blocks the agent)
+      - name: Restore saved PPP file
+        id: ppp
+        if: ${{ github.event.inputs.dry_run != '1' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: ppp_cache
+          key: ppp-full-v1
+
+      - name: Update PPP loan details for Al
+        if: ${{ github.event.inputs.dry_run != '1' }}
+        continue-on-error: true
+        timeout-minutes: 60
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://iavfgjoosstqpuppwlrc.supabase.co' }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          PPP_CACHE_DIR: ppp_cache
+        run: python agent/ppp_loan_export.py
+
+      - name: Save PPP file for next time
+        if: ${{ github.event.inputs.dry_run != '1' && steps.ppp.outputs.cache-hit != 'true' && hashFiles('ppp_cache/ppp_full.parquet') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ppp_cache
+          key: ppp-full-v1
+
   # After the leads are saved: Master, States/City, GHL Exports, Clients/Flexible Resources and
   # Needs Phone Number folders in Supabase Storage (bucket "desmoove-leads")
   files:
